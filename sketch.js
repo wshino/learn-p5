@@ -4,11 +4,6 @@ let surfaceWaves = [];
 const NUM_WATER_PARTICLES = 1200;
 const NUM_SURFACE_WAVES = 80;
 
-// Global burst control - only one wave bursts at a time
-let currentBurstWave = null;
-let nextBurstTime = 240; // 4 seconds at 60fps
-let burstStartTime = 0;
-
 // Global flow for wave correlation
 let globalPhase = 0;
 
@@ -50,33 +45,9 @@ function draw() {
     obj.update();
   }
 
-  // Global burst control - trigger new burst every 8 seconds (4s fade in + 4s fade out)
-  if (frameCount >= nextBurstTime) {
-    currentBurstWave = surfaceWaves[int(random(NUM_SURFACE_WAVES))];
-    burstStartTime = frameCount;
-    nextBurstTime = frameCount + 480; // Next burst in 8 seconds
-  }
-
-  // Calculate burst intensity (0 to 1)
-  let burstIntensity = 0;
-  if (currentBurstWave !== null) {
-    let elapsed = frameCount - burstStartTime;
-    if (elapsed < 240) {
-      // Fade in over 4 seconds
-      burstIntensity = elapsed / 240;
-    } else if (elapsed < 480) {
-      // Fade out over 4 seconds
-      burstIntensity = (480 - elapsed) / 240;
-    } else {
-      currentBurstWave = null;
-      burstIntensity = 0;
-    }
-  }
-
   // Draw surface wave distortions
   for (let wave of surfaceWaves) {
-    let intensity = (wave === currentBurstWave) ? burstIntensity : 0;
-    wave.update(intensity, interferenceObjects);
+    wave.update(interferenceObjects);
     wave.display();
   }
 
@@ -157,7 +128,6 @@ class SurfaceWave {
     this.amplitude = random(10, 30);
     this.waveCount1 = random(0.003, 0.01);
     this.waveCount2 = random(0.01, 0.025);
-    this.burstIntensity = 0;
 
     // Random depth layer (0 = far/dim, 1 = near/bright)
     this.depthLayer = random();
@@ -166,8 +136,7 @@ class SurfaceWave {
     this.correlationFactor = random(0.6, 0.9);
   }
 
-  update(intensity, interferenceObjects) {
-    this.burstIntensity = intensity;
+  update(interferenceObjects) {
 
     // Update individual phase offset
     this.phaseOffset += this.baseFrequency;
@@ -195,19 +164,11 @@ class SurfaceWave {
     let depthFactor = map(this.depthLayer, 0, 1, 0.3, 1.0);
 
     // Base alpha values adjusted by depth (lower values for additive blending)
-    let baseAlphaMin = 30 * depthFactor;
-    let baseAlphaMax = 60 * depthFactor;
-    let brightAlphaMin = 80 * depthFactor;
-    let brightAlphaMax = 150 * depthFactor;
+    let alphaMin = 30 * depthFactor;
+    let alphaMax = 60 * depthFactor;
 
     // Weight also affected by depth
-    let baseWeight = 1.5 * depthFactor;
-    let brightWeight = 3 * depthFactor;
-
-    // Interpolate between normal and bright based on burst intensity
-    let alphaMin = lerp(baseAlphaMin, brightAlphaMin, this.burstIntensity);
-    let alphaMax = lerp(baseAlphaMax, brightAlphaMax, this.burstIntensity);
-    let weight = lerp(baseWeight, brightWeight, this.burstIntensity);
+    let weight = 1.5 * depthFactor;
 
     let currentPhase = globalPhase * this.correlationFactor + this.phaseOffset * (1 - this.correlationFactor);
     let alpha = map(sin(currentPhase), -1, 1, alphaMin, alphaMax);
