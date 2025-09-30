@@ -9,6 +9,12 @@ let currentBurstWave = null;
 let nextBurstTime = 240; // 4 seconds at 60fps
 let burstStartTime = 0;
 
+// Global flow for wave correlation
+let globalPhase = 0;
+
+// Invisible interference objects
+let interferenceObjects = [];
+
 function setup() {
   createCanvas(windowWidth, windowHeight);
 
@@ -21,15 +27,32 @@ function setup() {
   for (let i = 0; i < NUM_SURFACE_WAVES; i++) {
     surfaceWaves.push(new SurfaceWave(i));
   }
+
+  // Sort waves by depth (far to near) for proper layering
+  surfaceWaves.sort((a, b) => a.depthLayer - b.depthLayer);
+
+  // Initialize invisible interference objects (5-10 objects)
+  let numInterference = int(random(5, 10));
+  for (let i = 0; i < numInterference; i++) {
+    interferenceObjects.push(new InterferenceObject());
+  }
 }
 
 function draw() {
   // Black background
   background(0);
 
+  // Update global flow phase
+  globalPhase += 0.005;
+
+  // Update interference objects
+  for (let obj of interferenceObjects) {
+    obj.update();
+  }
+
   // Global burst control - trigger new burst every 8 seconds (4s fade in + 4s fade out)
   if (frameCount >= nextBurstTime) {
-    currentBurstWave = int(random(NUM_SURFACE_WAVES));
+    currentBurstWave = surfaceWaves[int(random(NUM_SURFACE_WAVES))];
     burstStartTime = frameCount;
     nextBurstTime = frameCount + 480; // Next burst in 8 seconds
   }
@@ -51,16 +74,10 @@ function draw() {
   }
 
   // Draw surface wave distortions
-  for (let i = 0; i < surfaceWaves.length; i++) {
-    let intensity = (i === currentBurstWave) ? burstIntensity : 0;
-    surfaceWaves[i].update(intensity);
-    surfaceWaves[i].display();
-  }
-
-  // Draw water particles
-  for (let particle of waterParticles) {
-    particle.update();
-    particle.display();
+  for (let wave of surfaceWaves) {
+    let intensity = (wave === currentBurstWave) ? burstIntensity : 0;
+    wave.update(intensity, interferenceObjects);
+    wave.display();
   }
 
   // Draw subtle grid overlay
@@ -135,38 +152,65 @@ class SurfaceWave {
   constructor(index) {
     this.index = index;
     this.y = map(index, 0, NUM_SURFACE_WAVES, 0, height);
-    this.phase = random(TWO_PI);
+    this.phaseOffset = random(TWO_PI);
     this.baseFrequency = 0.01 + random(0.02);
-    this.amplitude = random(20, 60);
-    this.waveCount1 = random(0.005, 0.02);
-    this.waveCount2 = random(0.02, 0.05);
+    this.amplitude = random(10, 30);
+    this.waveCount1 = random(0.003, 0.01);
+    this.waveCount2 = random(0.01, 0.025);
     this.burstIntensity = 0;
+
+    // Random depth layer (0 = far/dim, 1 = near/bright)
+    this.depthLayer = random();
+
+    // Correlation factor - how much this wave follows global flow
+    this.correlationFactor = random(0.6, 0.9);
   }
 
-  update(intensity) {
+  update(intensity, interferenceObjects) {
     this.burstIntensity = intensity;
 
-    // Update phase with normal speed regardless of burst
-    this.phase += this.baseFrequency;
+    // Update individual phase offset
+    this.phaseOffset += this.baseFrequency;
+
+    // Calculate interference influence
+    this.interferenceInfluence = 0;
+    for (let obj of interferenceObjects) {
+      let distance = abs(this.y - obj.y);
+      if (distance < obj.radius) {
+        let influence = map(distance, 0, obj.radius, 1, 0);
+        this.interferenceInfluence += influence * obj.strength;
+      }
+    }
   }
 
   display() {
     push();
+
+    // Use additive blending so overlapping waves add brightness
+    blendMode(ADD);
+
     noFill();
 
-    // Interpolate between normal and bright based on intensity
-    let baseAlphaMin = 80;
-    let baseAlphaMax = 180;
-    let brightAlphaMin = 200;
-    let brightAlphaMax = 255;
-    let baseWeight = 1.5;
-    let brightWeight = 3;
+    // Calculate depth-based brightness (far = dim, near = bright)
+    let depthFactor = map(this.depthLayer, 0, 1, 0.3, 1.0);
 
+    // Base alpha values adjusted by depth (lower values for additive blending)
+    let baseAlphaMin = 30 * depthFactor;
+    let baseAlphaMax = 60 * depthFactor;
+    let brightAlphaMin = 80 * depthFactor;
+    let brightAlphaMax = 150 * depthFactor;
+
+    // Weight also affected by depth
+    let baseWeight = 1.5 * depthFactor;
+    let brightWeight = 3 * depthFactor;
+
+    // Interpolate between normal and bright based on burst intensity
     let alphaMin = lerp(baseAlphaMin, brightAlphaMin, this.burstIntensity);
     let alphaMax = lerp(baseAlphaMax, brightAlphaMax, this.burstIntensity);
     let weight = lerp(baseWeight, brightWeight, this.burstIntensity);
 
-    let alpha = map(sin(this.phase), -1, 1, alphaMin, alphaMax);
+    let currentPhase = globalPhase * this.correlationFactor + this.phaseOffset * (1 - this.correlationFactor);
+    let alpha = map(sin(currentPhase), -1, 1, alphaMin, alphaMax);
 
     stroke(255, 255, 255, alpha);
     strokeWeight(weight);
@@ -174,10 +218,16 @@ class SurfaceWave {
     // Draw wavy line representing water surface distortion
     beginShape();
     for (let x = 0; x <= width; x += 5) {
-      let wave1 = sin(x * this.waveCount1 + this.phase) * this.amplitude;
-      let wave2 = sin(x * this.waveCount2 - this.phase * 1.5) * (this.amplitude * 0.4);
-      let wave3 = sin(x * this.waveCount1 * 3 + this.phase * 2) * (this.amplitude * 0.2);
-      let y = this.y + wave1 + wave2 + wave3;
+      // Mix global phase with individual offset for correlation
+      let phase = globalPhase * this.correlationFactor + this.phaseOffset * (1 - this.correlationFactor);
+
+      // Add interference distortion (more subtle)
+      let interferenceOffset = this.interferenceInfluence * sin(x * 0.02 + phase * 2) * 5;
+
+      let wave1 = sin(x * this.waveCount1 + phase) * this.amplitude;
+      let wave2 = sin(x * this.waveCount2 - phase * 1.5) * (this.amplitude * 0.4);
+      let wave3 = sin(x * this.waveCount1 * 3 + phase * 2) * (this.amplitude * 0.2);
+      let y = this.y + wave1 + wave2 + wave3 + interferenceOffset;
       vertex(x, y);
     }
     endShape();
@@ -198,6 +248,28 @@ function mousePressed() {
   // Limit total particles
   if (waterParticles.length > NUM_WATER_PARTICLES * 2) {
     waterParticles.splice(0, waterParticles.length - NUM_WATER_PARTICLES);
+  }
+}
+
+// Invisible interference object that affects waves
+class InterferenceObject {
+  constructor() {
+    this.y = random(height);
+    this.vy = random(-0.3, 0.3);
+    this.radius = random(150, 400);
+    this.strength = random(0.2, 0.4);
+    this.phaseSpeed = random(-0.02, 0.02);
+  }
+
+  update() {
+    this.y += this.vy;
+
+    // Wrap around screen
+    if (this.y < -this.radius) {
+      this.y = height + this.radius;
+    } else if (this.y > height + this.radius) {
+      this.y = -this.radius;
+    }
   }
 }
 
